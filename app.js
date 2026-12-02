@@ -55,7 +55,13 @@ function fmtMoney(v, unit) {
 function fmtAgo(ms) {
   if (!ms) return '—';
   const diff = Date.now() - ms;
-  if (diff < 0) return '即将';
+  if (diff < 0) {
+    const abs = -diff;
+    if (abs < 90e3) return '即将';
+    if (abs < 3600e3) return Math.ceil(abs / 60e3) + ' 分钟后';
+    if (abs < 86400e3) return Math.ceil(abs / 3600e3) + ' 小时后';
+    return Math.ceil(abs / 86400e3) + ' 天后';
+  }
   if (diff < 90e3) return '刚刚';
   if (diff < 3600e3) return Math.floor(diff / 60e3) + ' 分钟前';
   if (diff < 86400e3) return Math.floor(diff / 3600e3) + ' 小时前';
@@ -173,7 +179,7 @@ function costMicro(priceIdx, row) {
 }
 
 async function loadJSON(path) {
-  const url = state.mode === 'static' ? `${path}?t=${Math.floor(Date.now() / 300000)}` : path;
+  const url = state.mode === 'static' ? `${path}?t=${Date.now()}` : path;
   const res = await fetch(url, {
     headers: { Accept: 'application/json' },
     cache: 'no-store',
@@ -198,6 +204,7 @@ function askPassphrase(message = '') {
       e.preventDefault();
       const v = input.value;
       if (!v) return;
+      input.value = '';
       form.removeEventListener('submit', onSubmit);
       panel.hidden = true;
       document.body.classList.remove('locked');
@@ -206,6 +213,8 @@ function askPassphrase(message = '') {
     form.addEventListener('submit', onSubmit);
   });
 }
+
+const SAFE_STATIC_FILE_RE = /^m\/[0-9a-f]{16}(?:\.enc)?\.json$/;
 
 async function loadStaticData() {
   if (staticData) return staticData;
@@ -216,28 +225,36 @@ async function loadStaticData() {
   const rows = [];
   const quotas = [];
 
-  for (const m of index.machines || []) {
-    const raw = await loadJSON('./data/' + m.file);
-    let doc = raw;
-    if (index.encrypted) {
-      if (!staticPass) staticPass = await askPassphrase();
-      doc = await decryptJSON(raw, staticPass);
+  try {
+    for (const m of index.machines || []) {
+      const file = typeof m?.file === 'string' ? m.file : '';
+      if (!SAFE_STATIC_FILE_RE.test(file)) {
+        throw new Error(`非法静态快照路径: ${file}`);
+      }
+      const raw = await loadJSON('./data/' + file);
+      let doc = raw;
+      if (index.encrypted) {
+        if (!staticPass) staticPass = await askPassphrase();
+        doc = await decryptJSON(raw, staticPass);
+      }
+
+      const label = doc.machine_label || String(doc.machine_id).slice(0, 8);
+      for (const r of doc.usage || []) {
+        rows.push({
+          ...r,
+          machine_id: doc.machine_id,
+          machine_label: label,
+          cost_micro_usd: costMicro(priceIdx, r),
+        });
+      }
+      for (const q of doc.quotas || []) quotas.push(q);
     }
 
-    const label = doc.machine_label || String(doc.machine_id).slice(0, 8);
-    for (const r of doc.usage || []) {
-      rows.push({
-        ...r,
-        machine_id: doc.machine_id,
-        machine_label: label,
-        cost_micro_usd: costMicro(priceIdx, r),
-      });
-    }
-    for (const q of doc.quotas || []) quotas.push(q);
+    staticData = { rows, quotas, snapshotMs: index.generated_at_ms };
+    return staticData;
+  } finally {
+    if (index.encrypted) staticPass = null;
   }
-
-  staticData = { rows, quotas, snapshotMs: index.generated_at_ms };
-  return staticData;
 }
 
 const emptyAgg = () => ({
@@ -403,8 +420,8 @@ function renderQuotas(quotas) {
         <span class="quota-name">${esc(q.provider_label)}</span>
         <span class="quota-win">${esc(windowLabel(q.window_key))}</span>
       </div>
-      <div class="quota-val num">${fmtMoney(q.remaining, q.unit)}${
-        q.total ? `<span class="of"> / ${fmtMoney(q.total, q.unit)}</span>` : ''
+      <div class="quota-val num">${esc(fmtMoney(q.remaining, q.unit))}${
+        q.total ? `<span class="of"> / ${esc(fmtMoney(q.total, q.unit))}</span>` : ''
       }</div>
       ${pct != null ? `<div class="quota-track"><div class="quota-fill ${cls}" style="width:${pct}%"></div></div>` : ''}
       <div class="quota-meta"><span>${esc(apps)}</span><span>${esc(fmtAgo(q.observed_at_ms))}</span>${tags.join('')}</div>
